@@ -9,9 +9,50 @@ import streamlit as st
 
 from modele import (charger_donnees, preparer, proprietes, interface, champs,
                     tracer_champs, tracer_R_f, tracer_R_H, sensibilite, retrouver_H)
+plt.rcParams["axes.prop_cycle"] = plt.cycler(
+    color=["#E91E8C", "#AD1457", "#F06292", "#7B1FA2", "#FF80AB", "#880E4F"])
 st.set_page_config(page_title="Interface air-sang", layout="wide")
-st.write("**Noms:** El Hali Weam, El Malih Zineb")
-st.write("**Filière:** GSR1")
+st.markdown("""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,600;1,500&family=Poppins:wght@300;400;500&display=swap');
+
+html, body, [class*="css"] { font-family: 'Poppins', sans-serif; }
+h1, h2, h3 { font-family: 'Playfair Display', serif !important; color: #C2185B; }
+
+[data-testid="stMetricValue"] { color: #C2185B; }
+
+.auteurs {
+    background: linear-gradient(135deg, #FFE0EF, #FFC1DD);
+    border-radius: 18px;
+    padding: 14px 24px;
+    margin-bottom: 18px;
+    text-align: center;
+    box-shadow: 0 4px 14px rgba(233, 30, 140, 0.18);
+}
+.auteurs .nom {
+    font-family: 'Playfair Display', serif;
+    font-style: italic;
+    font-size: 1.6rem;
+    color: #AD1457;
+}
+.auteurs .coeur { color: #E91E8C; font-size: 1.3rem; margin: 0 10px; }
+.auteurs .filiere {
+    font-size: 0.85rem;
+    letter-spacing: 3px;
+    text-transform: uppercase;
+    color: #880E4F;
+    margin-top: 4px;
+}
+</style>
+""", unsafe_allow_html=True)
+st.markdown("""
+<div class="auteurs">
+    <span class="nom">El Hali Weam</span>
+    <span class="coeur">♡</span>
+    <span class="nom">El Malih Zineb</span>
+    <div class="filiere">Filière GSR1</div>
+</div>
+""", unsafe_allow_html=True)
 DOSSIER = os.path.dirname(os.path.abspath(__file__))
 H_MESURES = (0, 23, 39, 57, 86)          # valeurs de H présentes dans fits.xls
 F_MIN, F_MAX = 1e8, 2e10                 # domaine de fréquence retenu (Hz)
