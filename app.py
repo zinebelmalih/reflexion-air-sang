@@ -9,7 +9,6 @@ import streamlit as st
 
 from modele import (charger_donnees, preparer, proprietes, interface, champs,
                     tracer_champs, tracer_R_f, tracer_R_H, sensibilite, retrouver_H)
-
 st.set_page_config(page_title="Interface air-sang", layout="wide")
 st.write("**Noms:** El Hali Weam, El Malih Zineb")
 st.write("**Filière:** GSR1")
