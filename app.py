@@ -10,7 +10,7 @@ import streamlit as st
 from modele import (charger_donnees, preparer, proprietes, interface, champs,
                     tracer_champs, tracer_R_f, tracer_R_H, sensibilite, retrouver_H)
 plt.rcParams["axes.prop_cycle"] = plt.cycler(
-    color=["#E91E8C", "#AD1457", "#F06292", "#7B1FA2", "#FF80AB", "#880E4F"])
+    color=["#F8BBD0", "#F06292", "#E91E8C", "#C2185B", "#7B1FA2", "#4A148C"])
 st.set_page_config(page_title="Interface air-sang", layout="wide")
 st.markdown("""
 <style>
@@ -42,6 +42,14 @@ h1, h2, h3 { font-family: 'Playfair Display', serif !important; color: #C2185B; 
     text-transform: uppercase;
     color: #880E4F;
     margin-top: 4px;
+    .info-rose {
+    background-color: #FFE0EF;
+    color: #880E4F;
+    border-left: 5px solid #E91E8C;
+    border-radius: 14px;
+    padding: 14px 18px;
+    margin-bottom: 1rem;
+}
 }
 </style>
 """, unsafe_allow_html=True)
@@ -103,8 +111,10 @@ st.sidebar.caption(
 f = f_GHz * 1e9
 
 if H not in H_MESURES:
-    st.info(f"H = {H} % ne figure pas dans les données : ε*r est **interpolé** entre les valeurs voisines (PCHIP).")
-
+    st.markdown(
+        f'<div class="info-rose">H = {H} % ne figure pas dans les données : '
+        f'ε*r est <b>interpolé</b> entre les valeurs voisines (PCHIP).</div>',
+        unsafe_allow_html=True)
 # --------------------------------------------------------------------- Calculs
 p = proprietes(f, H, donnees)
 r = interface(f, H, donnees)
