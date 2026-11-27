@@ -11,7 +11,8 @@ from modele import (charger_donnees, preparer, proprietes, interface, champs,
                     tracer_champs, tracer_R_f, tracer_R_H, sensibilite, retrouver_H)
 
 st.set_page_config(page_title="Interface air-sang", layout="wide")
-
+st.write("**Noms:** El Hali Weam, El Malih Zineb")
+st.write("**Filière:** GSR1")
 DOSSIER = os.path.dirname(os.path.abspath(__file__))
 H_MESURES = (0, 23, 39, 57, 86)          # valeurs de H présentes dans fits.xls
 F_MIN, F_MAX = 1e8, 2e10                 # domaine de fréquence retenu (Hz)
