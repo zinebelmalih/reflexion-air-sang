@@ -7,8 +7,14 @@ import pandas as pd
 import matplotlib.pyplot as plt
 import streamlit as st
 
+try:
+    import plotly.graph_objects as go
+    PLOTLY_OK = True
+except ImportError:          # l'application reste utilisable sans l'animation 3D
+    PLOTLY_OK = False
+
 from modele import (charger_donnees, preparer, proprietes, interface, champs,
-                    tracer_champs, tracer_R_f, tracer_R_H, sensibilite, retrouver_H)
+                    tracer_champs, tracer_R_f, tracer_R_H, sensibilite, retrouver_H, C0, ETA0)
 plt.rcParams["axes.prop_cycle"] = plt.cycler(
     color=["#F8BBD0", "#F06292", "#E91E8C", "#C2185B", "#7B1FA2", "#4A148C"])
 st.set_page_config(page_title="Interface air-sang", layout="wide")
@@ -42,14 +48,14 @@ h1, h2, h3 { font-family: 'Playfair Display', serif !important; color: #C2185B; 
     text-transform: uppercase;
     color: #880E4F;
     margin-top: 4px;
-    .info-rose {
+}
+.info-rose {
     background-color: #FFE0EF;
     color: #880E4F;
     border-left: 5px solid #E91E8C;
     border-radius: 14px;
     padding: 14px 18px;
     margin-bottom: 1rem;
-}
 }
 </style>
 """, unsafe_allow_html=True)
@@ -89,6 +95,147 @@ def afficher(fig):
     plt.close(fig)
 
 
+# ====================================================== Animation 3D et dissipation
+def champs_3d(f, H, donnees, n_air=160, n_sang=120):
+    """Champs E et eta0*H des ondes incidente, réfléchie et transmise (amplitude incidente = 1)."""
+    p = proprietes(f, H, donnees)
+    r = interface(f, H, donnees)
+    k0, k2, eta2 = float(p["k0"]), complex(p["k2"]), complex(p["eta2"])
+    alpha, delta = float(p["alpha"]), float(p["delta"])
+    gamma, t = complex(r["gamma"]), complex(r["t"])
+    z_air = np.linspace(-0.75 * C0 / f, 0.0, n_air)      # 3/4 de longueur d'onde dans l'air
+    z_sang = np.linspace(0.0, 3 * delta, n_sang)         # 3 profondeurs de pénétration
+    onde_i = np.exp(-1j * k0 * z_air)
+    onde_r = gamma * np.exp(1j * k0 * z_air)
+    onde_t = t * np.exp(-1j * k2 * z_sang)
+
+    def instant(phi):
+        e = np.exp(1j * phi)                              # convention e^{j w t}, phi = w t
+        return {"Ei": np.real(onde_i * e), "Er": np.real(onde_r * e), "Et": np.real(onde_t * e),
+                "Ha": np.real((onde_i - onde_r) * e),
+                "Ht": np.real(onde_t * (ETA0 / eta2) * e)}
+
+    return {"z_air": z_air, "z_sang": z_sang, "instant": instant, "alpha": alpha, "delta": delta,
+            "gamma": gamma, "t": t,
+            "H_max": max(1 + abs(gamma), abs(t) * ETA0 / abs(eta2))}
+
+
+def figure_3d(f, H, donnees, avec_H=False, gain_sang=1, n_cycles=8, n_par_cycle=24):
+    """Animation Plotly : E (plan vertical), eta0*H (plan horizontal), dissipation en couleur au sol."""
+    c = champs_3d(f, H, donnees)
+    za, zs = c["z_air"] * 1000, c["z_sang"] * 1000
+    zero_a, zero_s = np.zeros_like(za), np.zeros_like(zs)
+    Ez = 1.25
+    Wy = max(1.25, 1.05 * c["H_max"]) if avec_H else 1.25
+    arr = lambda x: np.round(x, 4).tolist()
+    nom_t = "E transmis (sang)" if gain_sang == 1 else f"E transmis (sang) ×{gain_sang}"
+
+    e0 = c["instant"](0.0)
+    traces = [
+        go.Scatter3d(x=za, y=zero_a, z=e0["Ei"], mode="lines", line=dict(color="#4A148C", width=6), name="E incident"),
+        go.Scatter3d(x=za, y=zero_a, z=e0["Er"], mode="lines", line=dict(color="#F06292", width=6), name="E réfléchi"),
+        go.Scatter3d(x=zs, y=zero_s, z=gain_sang * e0["Et"], mode="lines", line=dict(color="#C2185B", width=6), name=nom_t),
+    ]
+    dynamiques = [0, 1, 2]
+    if avec_H:
+        traces += [
+            go.Scatter3d(x=za, y=e0["Ha"], z=zero_a, mode="lines", line=dict(color="#BA68C8", width=4), name="η₀·H (air)"),
+            go.Scatter3d(x=zs, y=e0["Ht"], z=zero_s, mode="lines", line=dict(color="#880E4F", width=4), name="η₀·H (sang)"),
+        ]
+        dynamiques += [3, 4]
+
+    # éléments fixes : enveloppe, étiquettes, interface, volume de sang, sol coloré par la dissipation
+    env = gain_sang * np.abs(c["t"]) * np.exp(-c["alpha"] * c["z_sang"])
+    traces += [
+        go.Scatter3d(x=zs, y=zero_s, z=env, mode="lines", line=dict(color="#9E9E9E", width=3), name="enveloppe e^(−αz)"),
+        go.Scatter3d(x=zs, y=zero_s, z=-env, mode="lines", line=dict(color="#9E9E9E", width=3), showlegend=False),
+        go.Scatter3d(x=[za[0] * 0.5, zs[-1] * 0.5], y=[0, 0], z=[Ez, Ez], mode="text",
+                     text=["AIR", "SANG"], textfont=dict(size=16, color="#880E4F"), showlegend=False, hoverinfo="skip"),
+        go.Mesh3d(x=[0, 0, 0, 0], y=[-Wy, Wy, Wy, -Wy], z=[-Ez, -Ez, Ez, Ez], i=[0, 0], j=[1, 2], k=[2, 3],
+                  color="gray", opacity=0.18, showlegend=False, hoverinfo="skip"),
+    ]
+    bx, by, bz = [0, 0, 1, 1, 0, 0, 1, 1], [0, 1, 1, 0, 0, 1, 1, 0], [0, 0, 0, 0, 1, 1, 1, 1]
+    traces.append(go.Mesh3d(
+        x=[v * zs[-1] for v in bx], y=[-Wy + v * 2 * Wy for v in by], z=[-Ez + v * 2 * Ez for v in bz],
+        i=[7, 0, 0, 0, 4, 4, 6, 6, 4, 0, 3, 2], j=[3, 4, 1, 2, 5, 6, 5, 2, 0, 1, 6, 3],
+        k=[0, 7, 2, 3, 6, 7, 1, 1, 5, 5, 7, 6],
+        color="#E91E8C", opacity=0.07, showlegend=False, hoverinfo="skip"))
+    X = np.tile(zs, (2, 1))
+    Y = np.tile(np.array([[-Wy], [Wy]]), (1, len(zs)))
+    puissance = np.tile(np.exp(-2 * c["alpha"] * c["z_sang"]), (2, 1))   # p(z)/p(0)
+    traces.append(go.Surface(
+        x=X, y=Y, z=np.full_like(X, -Ez), surfacecolor=puissance, colorscale="RdPu", cmin=0, cmax=1,
+        opacity=0.9, showscale=True, hoverinfo="skip", name="Dissipation",
+        colorbar=dict(title="Chaleur dissipée<br>(relative)", len=0.55, x=1.0)))
+
+    # images de l'animation : seules les courbes mobiles sont mises à jour
+    images = []
+    for k in range(n_cycles * n_par_cycle):
+        e = c["instant"](2 * np.pi * (k % n_par_cycle) / n_par_cycle)
+        data = [go.Scatter3d(z=arr(e["Ei"])), go.Scatter3d(z=arr(e["Er"])), go.Scatter3d(z=arr(gain_sang * e["Et"]))]
+        if avec_H:
+            data += [go.Scatter3d(y=arr(e["Ha"])), go.Scatter3d(y=arr(e["Ht"]))]
+        images.append(go.Frame(data=data, traces=dynamiques, name=str(k)))
+
+    fig = go.Figure(data=traces, frames=images)
+    fig.update_layout(
+        height=580, margin=dict(l=0, r=0, t=10, b=0),
+        font=dict(family="Poppins, sans-serif"),
+        scene=dict(
+            xaxis=dict(title="z (mm) : propagation", range=[float(za[0]), float(zs[-1])]),
+            yaxis=dict(title="η₀·H", range=[-Wy, Wy]),
+            zaxis=dict(title="E", range=[-Ez, Ez]),
+            aspectmode="manual", aspectratio=dict(x=2.6, y=1, z=1),
+            camera=dict(eye=dict(x=1.4, y=-1.9, z=0.8))),
+        legend=dict(orientation="h", y=1.0),
+        updatemenus=[dict(
+            type="buttons", showactive=False, x=0.02, y=0.02, xanchor="left", yanchor="bottom",
+            buttons=[
+                dict(label="▶ Lecture", method="animate",
+                     args=[None, dict(frame=dict(duration=45, redraw=True), fromcurrent=True,
+                                      transition=dict(duration=0), mode="immediate")]),
+                dict(label="⏸ Pause", method="animate",
+                     args=[[None], dict(frame=dict(duration=0, redraw=False), mode="immediate",
+                                        transition=dict(duration=0))])])])
+    return fig
+
+
+def figure_dissipation(f, H, donnees, d_mm):
+    """Bilan de puissance dans le sang : puissance restante, absorbée (cumul) et carte de chaleur."""
+    p = proprietes(f, H, donnees)
+    r = interface(f, H, donnees)
+    alpha, delta = float(p["alpha"]), float(p["delta"])
+    R, T = float(r["R"]), float(r["T"])
+    z = np.linspace(0, 4 * delta, 400) * 1000               # mm
+    a = 2 * alpha / 1000                                    # 2α en 1/mm
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(9, 5.6), sharex=True,
+                                   gridspec_kw={"height_ratios": [3, 1]})
+    ax1.plot(z, 100 * T * np.exp(-a * z), color="#7B1FA2", label="puissance qui circule encore à la profondeur z")
+    ax1.plot(z, 100 * T * (1 - np.exp(-a * z)), color="#E91E8C", label="puissance déjà absorbée (cumul)")
+    ax1.fill_between(z, 100 * T * (1 - np.exp(-a * z)), color="#E91E8C", alpha=.18)
+    ax1.axhline(100 * R, ls=":", color="gray")
+    ax1.text(z[-1], 100 * R, f"réfléchie : R = {100 * R:.1f} %  ", ha="right", va="bottom", color="gray")
+    ax1.axvline(delta * 1000, ls="--", color="gray")
+    ax1.text(delta * 1000, 45, " δ", color="#880E4F")
+    if d_mm <= z[-1]:
+        ax1.axvline(d_mm, color="k", lw=1)
+        ax1.text(d_mm, 97, " d", va="top")
+    ax1.set_ylim(0, 100)
+    ax1.set_ylabel("% de la puissance incidente")
+    ax1.legend(fontsize=8, loc="center right")
+    ax1.grid(alpha=.3)
+    ax2.imshow(np.exp(-a * z)[None, :], aspect="auto", cmap="RdPu", vmin=0, vmax=1,
+               extent=[0, z[-1], 0, 1])
+    ax2.set_yticks([])
+    ax2.set_xlim(0, z[-1])
+    ax2.set_xlabel("profondeur z dans le sang (mm)")
+    ax2.set_title("chaleur dégagée par unité de volume : p(z)/p(0) = e^(−2αz)", fontsize=9)
+    fig.tight_layout()
+    bilan = {"R": R, "T": T, "absorbee_d": T * (1 - np.exp(-a * d_mm)), "restante_d": T * np.exp(-a * d_mm),
+             "z90": np.log(10) / a, "delta": delta * 1000}
+    return fig, bilan
+
+
 st.title("Réflexion électromagnétique à l'interface air–sang")
 st.caption("Outil pédagogique : simulation uniquement. Il ne constitue ni un outil clinique "
            "ni un moyen validé de diagnostic de l'anémie.")
@@ -121,8 +268,8 @@ r = interface(f, H, donnees)
 gamma, t = complex(r["gamma"]), complex(r["t"])
 R, T = float(r["R"]), float(r["T"])
 
-tab_milieu, tab_interface, tab_champs, tab_comp, tab_sens, tab_dosage = st.tabs(
-    ["Milieu", "Interface", "Champs", "Comparaison", "Sensibilité", "Dosage simulé"])
+tab_milieu, tab_interface, tab_champs, tab_anim, tab_comp, tab_sens, tab_dosage = st.tabs(
+    ["Milieu", "Interface", "Champs", "Animation 3D", "Comparaison", "Sensibilité", "Dosage simulé"])
 
 # ----------------------------------------------------------------------- Milieu
 with tab_milieu:
@@ -275,6 +422,47 @@ with tab_dosage:
             st.warning("L'incertitude dépasse 5 points d'hématocrite : l'estimation est peu informative.")
         if not monotone:
             st.warning("R(H) n'est pas monotone à cette fréquence : la solution n'est pas unique.")
+
+
+# ------------------------------------------------------------------ Animation 3D
+with tab_anim:
+    st.subheader(f"Onde entrant dans le sang (f = {f_GHz:g} GHz, H = {H} %)")
+    if not PLOTLY_OK:
+        st.warning("La bibliothèque plotly n'est pas installée : tape `python -m pip install plotly` "
+                   "puis relance l'application.")
+    else:
+        c1, c2 = st.columns(2)
+        avec_H = c1.checkbox("Afficher aussi le champ magnétique (η₀·H)", value=False)
+        gain = c2.select_slider("Agrandir le champ E dans le sang (visualisation)", options=[1, 2, 3, 5], value=1)
+        try:
+            st.plotly_chart(figure_3d(f, H, donnees, avec_H=avec_H, gain_sang=gain))
+        except Exception as erreur:
+            st.error(f"Animation indisponible : {erreur}")
+        st.caption("Appuie sur ▶ Lecture. Clique-glisse pour tourner la scène, molette pour zoomer. "
+                   "Violet foncé : onde incidente ; rose clair : onde réfléchie (sens inverse) ; framboise : onde transmise, "
+                   "qui s'amortit. Le sol est coloré par la chaleur dégagée : violet foncé en surface, rose pâle en profondeur.")
+    tr = complex(t)
+    st.markdown(
+        f"- Le champ électrique transmis a une amplitude |t| = **{abs(tr):.2f}** fois celle de l'onde incidente "
+        f"(échelle réelle si l'agrandissement vaut 1). Le sang a une impédance faible (|η₂| ≈ {abs(complex(p['eta2'])):.0f} Ω "
+        f"contre 377 Ω pour l'air) : E y est petit et H grand.\n"
+        f"- L'onde réfléchie (R = **{R:.2f}** de la puissance) forme avec l'onde incidente une onde stationnaire partielle dans l'air.\n"
+        f"- Dans le sang l'amplitude décroît comme e^(−αz) avec δ = **{float(p['delta']) * 1000:.1f} mm**.")
+
+    st.subheader("Dissipation de l'énergie dans le sang")
+    st.latex(r"p(z)=\tfrac12\,\omega\,\varepsilon_0\,\varepsilon''_r\,|E(z)|^2 \;\propto\; e^{-2\alpha z}")
+    st.caption("La puissance perdue par l'onde devient de la chaleur dans le sang (conduction ionique et relaxation "
+               "de l'eau, contenues dans ε″r). Elle décroît deux fois plus vite que l'amplitude du champ.")
+    d_mm = st.slider("Épaisseur de sang considérée d (mm)", 1, 100, 30)
+    fig_d, bilan = figure_dissipation(f, H, donnees, d_mm)
+    c = st.columns(4)
+    c[0].metric("Réfléchie (R)", f"{100 * bilan['R']:.1f} %")
+    c[1].metric(f"Absorbée sur {d_mm} mm", f"{100 * bilan['absorbee_d']:.1f} %")
+    c[2].metric(f"Reste au-delà de {d_mm} mm", f"{100 * bilan['restante_d']:.1f} %")
+    c[3].metric("Profondeur de 90 % d'absorption", f"{bilan['z90']:.1f} mm")
+    afficher(fig_d)
+    st.caption(f"Bilan : {100 * bilan['R']:.1f} % + {100 * bilan['absorbee_d']:.1f} % + {100 * bilan['restante_d']:.1f} % = "
+               f"{100 * (bilan['R'] + bilan['absorbee_d'] + bilan['restante_d']):.1f} % de la puissance incidente.")
 
 with st.expander("Sources, hypothèses et limites"):
     st.markdown(
