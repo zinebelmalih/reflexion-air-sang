@@ -124,13 +124,15 @@ html,body{margin:0;height:100%;background:#14080F;overflow:hidden;font-family:Po
 .lab{position:absolute;color:#F8BBD0;font-size:12px;letter-spacing:4px;pointer-events:none;transform:translate(-50%,-50%);text-shadow:0 0 10px #E91E8C}
 #info{position:absolute;top:12px;right:16px;color:#F8BBD0;font-size:12px;text-align:right;opacity:.85;line-height:1.6}
 #btn{position:absolute;left:16px;bottom:16px;background:#C2185B;color:#fff;border:0;border-radius:18px;padding:7px 16px;cursor:pointer;font-size:13px}
+#btn2{position:absolute;left:128px;bottom:16px;background:#4A148C;color:#fff;border:0;border-radius:18px;padding:7px 16px;cursor:pointer;font-size:13px}
 #leg{position:absolute;right:16px;bottom:16px;color:#F8BBD0;font-size:11px;text-align:right;opacity:.85}
 #leg i{display:block;width:130px;height:8px;border-radius:4px;margin-top:4px;background:linear-gradient(90deg,#3B0A14,#9B1B30,#FF5A5F,#FFE0B2)}
 </style></head><body>
 <canvas id="c"></canvas>
 <div class="lab" id="lAnt">ANTENNE</div><div class="lab" id="lAir">AIR</div><div class="lab" id="lBlood">SANG</div>
 <div id="info"></div>
-<button id="btn">&#10074;&#10074; Pause</button>
+<button id="btn">&#10074;&#10074; Pause</button><button id="btn2">Vue : ondes séparées</button>
+<div class="lab" id="lInc" style="color:#B388FF;font-size:13px">ONDE INCIDENTE</div><div class="lab" id="lRef" style="color:#FFB74D;font-size:13px">ONDE RÉFLÉCHIE</div><div class="lab" id="lTra" style="color:#FF4D9D;font-size:13px">ONDE TRANSMISE</div>
 <div id="leg">chaleur dégagée<i></i></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
@@ -185,38 +187,48 @@ for(let i=0;i<NC;i++){
 scene.add(cells);
 const dummy=new THREE.Object3D();
 
-// champ E(x,t) : x<0 air (incident + réfléchi), x>0 sang (transmis amorti)
-function field(x,wt){
-  if(x<0){
-    const kz=2*Math.PI*0.75*x/A;
-    return Math.cos(wt-kz)+P.gr*Math.cos(wt+kz)-P.gi*Math.sin(wt+kz);
-  }
-  const u=x/B, ph=wt-3*P.bd*u;
-  return P.gain*Math.exp(-3*u)*(P.tr*Math.cos(ph)-P.ti*Math.sin(ph));
-}
-const C_NEG=new THREE.Color(0x7C4DFF), C_MID=new THREE.Color(0x2A1030), C_POS=new THREE.Color(0xFF2D95), tmp=new THREE.Color();
-function makeSheet(x0,x1,nx,nz){
-  const g=new THREE.PlaneGeometry(x1-x0,W3,nx,nz); g.rotateX(-Math.PI/2); g.translate((x0+x1)/2,0,0);
+// champs : incident, réfléchi, transmis (et somme dans l'air)
+function kzf(x){return 2*Math.PI*0.75*x/A;}
+const fInc=function(x,wt){return Math.cos(wt-kzf(x));};
+const fRef=function(x,wt){const k=kzf(x); return P.gr*Math.cos(wt+k)-P.gi*Math.sin(wt+k);};
+const fTra=function(x,wt){const u=x/B, ph=wt-3*P.bd*u; return P.gain*Math.exp(-3*u)*(P.tr*Math.cos(ph)-P.ti*Math.sin(ph));};
+const fSumA=function(x,wt){return fInc(x,wt)+fRef(x,wt);};
+const tmp=new THREE.Color();
+function makeSheet(x0,x1,nx,nz,z0,z1,fn,norm,neg,mid,pos){
+  const g=new THREE.PlaneGeometry(x1-x0,z1-z0,nx,nz); g.rotateX(-Math.PI/2); g.translate((x0+x1)/2,0,(z0+z1)/2);
   const n=g.attributes.position.count;
   g.setAttribute('color',new THREE.BufferAttribute(new Float32Array(n*3),3));
   const xs=new Float32Array(n); for(let i=0;i<n;i++) xs[i]=g.attributes.position.getX(i);
   const m=new THREE.Mesh(g,new THREE.MeshBasicMaterial({vertexColors:true,transparent:true,opacity:0.9,side:THREE.DoubleSide,depthWrite:false}));
   const w=new THREE.Mesh(g,new THREE.MeshBasicMaterial({color:0xffd6e8,wireframe:true,transparent:true,opacity:0.10,depthWrite:false}));
   m.renderOrder=5; w.renderOrder=6; scene.add(m); scene.add(w);
-  return {g:g,xs:xs};
+  return {g:g,xs:xs,fn:fn,norm:norm,neg:new THREE.Color(neg),mid:new THREE.Color(mid),pos:new THREE.Color(pos),meshes:[m,w]};
 }
-const sAir=makeSheet(-A,0,150,14), sBlood=makeSheet(0,B,130,14);
-const nAir=1+Math.hypot(P.gr,P.gi), nBlood=Math.max(0.5,Math.hypot(P.tr,P.ti)*P.gain);
-function paint(S,norm,wt){
+function paint(S,wt){
   const pos=S.g.attributes.position, col=S.g.attributes.color;
   for(let i=0;i<pos.count;i++){
-    const e=field(S.xs[i],wt); pos.setY(i,e*SC);
-    const s=Math.max(-1,Math.min(1,e/norm));
-    if(s>=0) tmp.copy(C_MID).lerp(C_POS,s); else tmp.copy(C_MID).lerp(C_NEG,-s);
+    const e=S.fn(S.xs[i],wt); pos.setY(i,e*SC);
+    const s=Math.max(-1,Math.min(1,e/S.norm));
+    if(s>=0) tmp.copy(S.mid).lerp(S.pos,s); else tmp.copy(S.mid).lerp(S.neg,-s);
     col.setXYZ(i,tmp.r,tmp.g,tmp.b);
   }
   pos.needsUpdate=true; col.needsUpdate=true;
 }
+const MID=0x2A1030, gm=Math.hypot(P.gr,P.gi), tm=Math.hypot(P.tr,P.ti)*P.gain;
+const sInc=makeSheet(-A,0,150,6,0.1,1.4,fInc,1,0x5E3FA8,MID,0xB388FF);
+const sRef=makeSheet(-A,0,150,6,-1.4,-0.1,fRef,Math.max(0.4,gm),0x9A6A1F,MID,0xFFB74D);
+const sTra=makeSheet(0,B,130,6,0.1,1.4,fTra,Math.max(0.5,tm),0x9B1B5F,MID,0xFF2D95);
+const sSA=makeSheet(-A,0,150,14,-1.5,1.5,fSumA,1+gm,0x7C4DFF,MID,0xFF2D95);
+const sSB=makeSheet(0,B,130,14,-1.5,1.5,fTra,Math.max(0.5,tm),0x7C4DFF,MID,0xFF2D95);
+const SEP=[sInc,sRef,sTra], SUM=[sSA,sSB]; let sep=true;
+function setView(){
+  SEP.forEach(function(S){S.meshes.forEach(function(m){m.visible=sep;});});
+  SUM.forEach(function(S){S.meshes.forEach(function(m){m.visible=!sep;});});
+}
+setView();
+// flèches de propagation
+function arrow(dx,ox,oz,len,col){scene.add(new THREE.ArrowHelper(new THREE.Vector3(dx,0,0),new THREE.Vector3(ox,2.15,oz),len,col,0.45,0.3));}
+arrow(1,-A+0.8,0.75,2.2,0xB388FF); arrow(-1,-0.8,-0.75,2.2,0xFFB74D); arrow(1,0.6,0.75,2.0,0xFF2D95);
 
 // caméra orbitale (glisser = tourner, molette = zoom)
 const T=new THREE.Vector3(-1.0,0,0); let R=21, th=0.55, phi=0.32, user=false, drag=false, lx=0, ly=0;
@@ -233,17 +245,20 @@ function lab(id,x,y,z){const p=new THREE.Vector3(x,y,z).project(camera); const e
 let paused=false, last=performance.now(), tt=0;
 const btn=document.getElementById('btn');
 btn.onclick=function(){paused=!paused; btn.innerHTML=paused?'&#9654; Lecture':'&#10074;&#10074; Pause';};
+const b2=document.getElementById('btn2');
+b2.onclick=function(){sep=!sep; setView(); b2.innerHTML=sep?'Vue : ondes séparées':'Vue : onde totale';};
 function frame(now){
   const dt=Math.min(0.05,(now-last)/1000); last=now; if(!paused) tt+=dt;
   const wt=2*Math.PI*0.4*tt;
-  paint(sAir,nAir,wt); paint(sBlood,nBlood,wt);
+  (sep?SEP:SUM).forEach(function(S){paint(S,wt);});
   for(let i=0;i<NC;i++){const c=cd[i];
     dummy.position.set(c.x+0.07*Math.sin(tt*c.s+c.p),c.y+0.07*Math.cos(tt*c.s*1.3+c.p),c.z+0.07*Math.sin(tt*c.s*0.8+2*c.p));
     dummy.rotation.set(c.rx+tt*c.w,c.ry+tt*c.w*0.7,c.rz); dummy.scale.setScalar(0.17); dummy.updateMatrix(); cells.setMatrixAt(i,dummy.matrix);}
   cells.instanceMatrix.needsUpdate=true;
   const sway=user?0:0.22*Math.sin(now/4500);
   const th0=th; th=th0+sway; placeCam(); th=th0;
-  lab('lAnt',-A-HORN/2,HH+0.4,0); lab('lAir',-A/2,HH+0.4,0); lab('lBlood',B/2,HH+0.4,0);
+  lab('lAnt',-A-HORN/2,HH+0.4,0); lab('lAir',-A/2,-HH-0.6,0); lab('lBlood',B/2,-HH-0.6,0);
+  lab('lInc',-A+1.9,2.75,0.75); lab('lRef',-1.9,2.75,-0.75); lab('lTra',1.6,2.75,0.75);
   renderer.render(scene,camera); requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
@@ -489,10 +504,10 @@ with tab_anim:
     st.subheader(f"Onde entrant dans le sang (f = {f_GHz:g} GHz, H = {H} %)")
     gain = st.select_slider("Agrandir le champ E dans le sang (visualisation)", options=[1, 2, 3, 5], value=1)
     components.html(scene_3d_html(f_GHz, H, gamma, t, p, R, gain), height=620)
-    st.caption("Clique-glisse pour tourner la scène, molette pour zoomer, bouton Pause pour figer l'onde. "
-               "L'antenne émet une onde plane : violet = champ E négatif, rose vif = positif. Dans l'air, onde incidente + réfléchie ; "
-               "dans le sang, l'onde transmise s'amortit. Les globules rouges et la cuve sont colorés par la chaleur dégagée : "
-               "clair près de la surface, sombre en profondeur.")
+    st.caption("Clique-glisse pour tourner la scène, molette pour zoomer. Violet : onde incidente (vers le sang) ; "
+               "ambre : onde réfléchie (retour vers l'antenne) ; rose : onde transmise, qui s'amortit dans le sang. "
+               "Le bouton « Vue » affiche à la place l'onde totale dans l'air (incidente + réfléchie). "
+               "Les globules rouges et la cuve sont colorés par la chaleur dégagée : clair près de la surface, sombre en profondeur.")
     tr = complex(t)
     st.markdown(
         f"- Le champ électrique transmis a une amplitude |t| = **{abs(tr):.2f}** fois celle de l'onde incidente "
