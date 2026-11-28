@@ -120,8 +120,8 @@ def champs_3d(f, H, donnees, n_air=160, n_sang=120):
             "H_max": max(1 + abs(gamma), abs(t) * ETA0 / abs(eta2))}
 
 
-def figure_3d(f, H, donnees, avec_H=False, gain_sang=1, n_cycles=8, n_par_cycle=24):
-    """Animation Plotly : E (plan vertical), eta0*H (plan horizontal), dissipation en couleur au sol."""
+def figure_3d(f, H, donnees, avec_H=False, gain_sang=1, n_cycles=5, n_par_cycle=20):
+    """Animation Plotly : ondes en rubans lumineux, sang rempli de cellules chauffées par l'onde."""
     c = champs_3d(f, H, donnees)
     za, zs = c["z_air"] * 1000, c["z_sang"] * 1000
     zero_a, zero_s = np.zeros_like(za), np.zeros_like(zs)
@@ -129,67 +129,108 @@ def figure_3d(f, H, donnees, avec_H=False, gain_sang=1, n_cycles=8, n_par_cycle=
     Wy = max(1.25, 1.05 * c["H_max"]) if avec_H else 1.25
     arr = lambda x: np.round(x, 4).tolist()
     nom_t = "E transmis (sang)" if gain_sang == 1 else f"E transmis (sang) ×{gain_sang}"
+    FOND, TEXTE = "#14080F", "#F8BBD0"
+    CHAUD = [[0, "#2B0A1A"], [0.5, "#E91E8C"], [1, "#FFE0B2"]]     # sombre -> rose -> clair
+
+    def ruban(x, e, couleur, opacite):
+        """Nappe verticale entre l'axe et la courbe du champ."""
+        n = len(x)
+        return go.Surface(x=np.vstack([x, x]), y=np.zeros((2, n)), z=np.vstack([np.zeros(n), e]),
+                          surfacecolor=np.zeros((2, n)), colorscale=[[0, couleur], [1, couleur]],
+                          showscale=False, opacity=opacite, hoverinfo="skip", showlegend=False)
 
     e0 = c["instant"](0.0)
     traces = [
-        go.Scatter3d(x=za, y=zero_a, z=e0["Ei"], mode="lines", line=dict(color="#4A148C", width=6), name="E incident"),
-        go.Scatter3d(x=za, y=zero_a, z=e0["Er"], mode="lines", line=dict(color="#F06292", width=6), name="E réfléchi"),
-        go.Scatter3d(x=zs, y=zero_s, z=gain_sang * e0["Et"], mode="lines", line=dict(color="#C2185B", width=6), name=nom_t),
+        ruban(za, e0["Ei"] + e0["Er"], "#CE93D8", 0.35),                    # 0 : ruban air
+        ruban(zs, gain_sang * e0["Et"], "#FF4081", 0.55),                   # 1 : ruban sang
+        go.Scatter3d(x=za, y=zero_a, z=e0["Ei"], mode="lines",
+                     line=dict(color="#B388FF", width=5), name="E incident"),        # 2
+        go.Scatter3d(x=za, y=zero_a, z=e0["Er"], mode="lines",
+                     line=dict(color="#FF80AB", width=5), name="E réfléchi"),        # 3
+        go.Scatter3d(x=zs, y=zero_s, z=gain_sang * e0["Et"], mode="lines",
+                     line=dict(color="#FF4081", width=7), name=nom_t),               # 4
     ]
-    dynamiques = [0, 1, 2]
+    dynamiques = [0, 1, 2, 3, 4]
     if avec_H:
         traces += [
-            go.Scatter3d(x=za, y=e0["Ha"], z=zero_a, mode="lines", line=dict(color="#BA68C8", width=4), name="η₀·H (air)"),
-            go.Scatter3d(x=zs, y=e0["Ht"], z=zero_s, mode="lines", line=dict(color="#880E4F", width=4), name="η₀·H (sang)"),
+            go.Scatter3d(x=za, y=e0["Ha"], z=zero_a, mode="lines",
+                         line=dict(color="#80D8FF", width=4), name="η₀·H (air)"),
+            go.Scatter3d(x=zs, y=e0["Ht"], z=zero_s, mode="lines",
+                         line=dict(color="#FFD180", width=4), name="η₀·H (sang)"),
         ]
-        dynamiques += [3, 4]
+        dynamiques += [5, 6]
 
-    # éléments fixes : enveloppe, étiquettes, interface, volume de sang, sol coloré par la dissipation
+    # enveloppe e^(-αz)
     env = gain_sang * np.abs(c["t"]) * np.exp(-c["alpha"] * c["z_sang"])
-    traces += [
-        go.Scatter3d(x=zs, y=zero_s, z=env, mode="lines", line=dict(color="#9E9E9E", width=3), name="enveloppe e^(−αz)"),
-        go.Scatter3d(x=zs, y=zero_s, z=-env, mode="lines", line=dict(color="#9E9E9E", width=3), showlegend=False),
-        go.Scatter3d(x=[za[0] * 0.5, zs[-1] * 0.5], y=[0, 0], z=[Ez, Ez], mode="text",
-                     text=["AIR", "SANG"], textfont=dict(size=16, color="#880E4F"), showlegend=False, hoverinfo="skip"),
-        go.Mesh3d(x=[0, 0, 0, 0], y=[-Wy, Wy, Wy, -Wy], z=[-Ez, -Ez, Ez, Ez], i=[0, 0], j=[1, 2], k=[2, 3],
-                  color="gray", opacity=0.18, showlegend=False, hoverinfo="skip"),
-    ]
+    for sgn, leg in ((1, True), (-1, False)):
+        traces.append(go.Scatter3d(x=zs, y=zero_s, z=sgn * env, mode="lines", showlegend=leg,
+                                   line=dict(color=TEXTE, width=3, dash="dash"), name="enveloppe e^(−αz)"))
+
+    # étiquettes + vitre à l'interface
+    traces.append(go.Scatter3d(x=[za[0] * 0.5, zs[-1] * 0.5], y=[0, 0], z=[Ez, Ez], mode="text",
+                               text=["AIR", "SANG"], textfont=dict(size=18, color=TEXTE),
+                               showlegend=False, hoverinfo="skip"))
+    traces.append(go.Mesh3d(x=[0, 0, 0, 0], y=[-Wy, Wy, Wy, -Wy], z=[-Ez, -Ez, Ez, Ez],
+                            i=[0, 0], j=[1, 2], k=[2, 3], color="#FFFFFF", opacity=0.10,
+                            showlegend=False, hoverinfo="skip"))
+
+    # volume de sang (boîte rouge sombre translucide)
     bx, by, bz = [0, 0, 1, 1, 0, 0, 1, 1], [0, 1, 1, 0, 0, 1, 1, 0], [0, 0, 0, 0, 1, 1, 1, 1]
     traces.append(go.Mesh3d(
         x=[v * zs[-1] for v in bx], y=[-Wy + v * 2 * Wy for v in by], z=[-Ez + v * 2 * Ez for v in bz],
         i=[7, 0, 0, 0, 4, 4, 6, 6, 4, 0, 3, 2], j=[3, 4, 1, 2, 5, 6, 5, 2, 0, 1, 6, 3],
         k=[0, 7, 2, 3, 6, 7, 1, 1, 5, 5, 7, 6],
-        color="#E91E8C", opacity=0.07, showlegend=False, hoverinfo="skip"))
+        color="#B71C1C", opacity=0.18, showlegend=False, hoverinfo="skip"))
+
+    # cellules du sang : plus elles sont près de la surface, plus elles chauffent
+    rng = np.random.default_rng(3)
+    N = 350
+    cx = rng.uniform(0, zs[-1], N)
+    traces.append(go.Scatter3d(
+        x=cx, y=rng.uniform(-Wy, Wy, N), z=rng.uniform(-Ez, Ez, N), mode="markers",
+        marker=dict(size=3, color=np.exp(-2 * c["alpha"] * cx / 1000), colorscale=CHAUD,
+                    cmin=0, cmax=1, opacity=0.75),
+        showlegend=False, hoverinfo="skip"))
+
+    # sol coloré par la chaleur dissipée
     X = np.tile(zs, (2, 1))
     Y = np.tile(np.array([[-Wy], [Wy]]), (1, len(zs)))
-    puissance = np.tile(np.exp(-2 * c["alpha"] * c["z_sang"]), (2, 1))   # p(z)/p(0)
+    puissance = np.tile(np.exp(-2 * c["alpha"] * c["z_sang"]), (2, 1))
     traces.append(go.Surface(
-        x=X, y=Y, z=np.full_like(X, -Ez), surfacecolor=puissance, colorscale="RdPu", cmin=0, cmax=1,
-        opacity=0.9, showscale=True, hoverinfo="skip", name="Dissipation",
-        colorbar=dict(title="Chaleur dissipée<br>(relative)", len=0.55, x=1.0)))
+        x=X, y=Y, z=np.full_like(X, -Ez), surfacecolor=puissance, colorscale=CHAUD, cmin=0, cmax=1,
+        opacity=0.95, showscale=True, hoverinfo="skip",
+        colorbar=dict(title=dict(text="Chaleur dissipée<br>(relative)", font=dict(color=TEXTE)),
+                      tickfont=dict(color=TEXTE), len=0.55, x=1.0)))
 
-    # images de l'animation : seules les courbes mobiles sont mises à jour
+    # images de l'animation
     images = []
     for k in range(n_cycles * n_par_cycle):
         e = c["instant"](2 * np.pi * (k % n_par_cycle) / n_par_cycle)
-        data = [go.Scatter3d(z=arr(e["Ei"])), go.Scatter3d(z=arr(e["Er"])), go.Scatter3d(z=arr(gain_sang * e["Et"]))]
+        z_air = np.vstack([zero_a, e["Ei"] + e["Er"]])
+        z_sang = np.vstack([zero_s, gain_sang * e["Et"]])
+        data = [go.Surface(z=arr(z_air)), go.Surface(z=arr(z_sang)),
+                go.Scatter3d(z=arr(e["Ei"])), go.Scatter3d(z=arr(e["Er"])),
+                go.Scatter3d(z=arr(gain_sang * e["Et"]))]
         if avec_H:
             data += [go.Scatter3d(y=arr(e["Ha"])), go.Scatter3d(y=arr(e["Ht"]))]
         images.append(go.Frame(data=data, traces=dynamiques, name=str(k)))
 
     fig = go.Figure(data=traces, frames=images)
     fig.update_layout(
-        height=580, margin=dict(l=0, r=0, t=10, b=0),
-        font=dict(family="Poppins, sans-serif"),
+        height=600, margin=dict(l=0, r=0, t=10, b=0),
+        paper_bgcolor=FOND, font=dict(family="Poppins, sans-serif", color=TEXTE),
         scene=dict(
-            xaxis=dict(title="z (mm) : propagation", range=[float(za[0]), float(zs[-1])]),
-            yaxis=dict(title="η₀·H", range=[-Wy, Wy]),
-            zaxis=dict(title="E", range=[-Ez, Ez]),
+            bgcolor=FOND,
+            xaxis=dict(title="z (mm) : propagation", range=[float(za[0]), float(zs[-1])],
+                       showgrid=False, zeroline=False, showbackground=False, color=TEXTE),
+            yaxis=dict(visible=False, range=[-Wy, Wy]),
+            zaxis=dict(visible=False, range=[-Ez, Ez]),
             aspectmode="manual", aspectratio=dict(x=2.6, y=1, z=1),
-            camera=dict(eye=dict(x=1.4, y=-1.9, z=0.8))),
-        legend=dict(orientation="h", y=1.0),
+            camera=dict(eye=dict(x=1.2, y=-1.8, z=0.6))),
+        legend=dict(orientation="h", y=1.0, font=dict(color=TEXTE)),
         updatemenus=[dict(
             type="buttons", showactive=False, x=0.02, y=0.02, xanchor="left", yanchor="bottom",
+            bgcolor="#C2185B", font=dict(color="white"),
             buttons=[
                 dict(label="▶ Lecture", method="animate",
                      args=[None, dict(frame=dict(duration=45, redraw=True), fromcurrent=True,
@@ -285,7 +326,7 @@ with tab_milieu:
     c[2].metric("η₂ (Ω)", f"{complex(p['eta2']):.2f}")
     st.latex(r"\tilde k_2 = k_0\sqrt{\varepsilon^*_r}, \quad \eta_2 = \frac{\eta_0}{\sqrt{\varepsilon^*_r}}, "
              r"\quad \alpha = -\mathrm{Im}(\tilde k_2), \quad \beta = \mathrm{Re}(\tilde k_2), \quad \delta = \frac{1}{\alpha}")
-    st.caption("Convention e^{jωt} : ε*r = ε′r − j ε″r. ε″r contient déjà toutes les pertes, "
+    st.caption("Convention e^(jωt) : ε*r = ε′r − j ε″r. ε″r contient déjà toutes les pertes, "
                "conduction ionique comprise : elle n'est pas ajoutée une seconde fois.")
 
     fs = np.geomspace(F_MIN, F_MAX, 300)
@@ -439,8 +480,8 @@ with tab_anim:
         except Exception as erreur:
             st.error(f"Animation indisponible : {erreur}")
         st.caption("Appuie sur ▶ Lecture. Clique-glisse pour tourner la scène, molette pour zoomer. "
-                   "Violet foncé : onde incidente ; rose clair : onde réfléchie (sens inverse) ; framboise : onde transmise, "
-                   "qui s'amortit. Le sol est coloré par la chaleur dégagée : violet foncé en surface, rose pâle en profondeur.")
+                   "Violet clair : onde incidente ; rose : onde réfléchie ; rose vif : onde transmise, qui s'amortit. "
+                   "Les cellules et le sol sont colorés par la chaleur dégagée : clair en surface, sombre en profondeur.")
     tr = complex(t)
     st.markdown(
         f"- Le champ électrique transmis a une amplitude |t| = **{abs(tr):.2f}** fois celle de l'onde incidente "
