@@ -7,11 +7,8 @@ import pandas as pd
 import matplotlib.pyplot as plt
 import streamlit as st
 
-try:
-    import plotly.graph_objects as go
-    PLOTLY_OK = True
-except ImportError:          # l'application reste utilisable sans l'animation 3D
-    PLOTLY_OK = False
+import json
+import streamlit.components.v1 as components
 
 from modele import (charger_donnees, preparer, proprietes, interface, champs,
                     tracer_champs, tracer_R_f, tracer_R_H, sensibilite, retrouver_H, C0, ETA0)
@@ -120,182 +117,147 @@ def champs_3d(f, H, donnees, n_air=160, n_sang=120):
             "H_max": max(1 + abs(gamma), abs(t) * ETA0 / abs(eta2))}
 
 
-def figure_3d(f, H, donnees, avec_H=False, gain_sang=1, n_cycles=4, n_par_cycle=16):
-    """Animation Plotly réaliste : antenne cornet, nappes d'onde, cuve de sang avec globules rouges chauffés."""
-    c = champs_3d(f, H, donnees)
-    za, zs = c["z_air"] * 1000, c["z_sang"] * 1000
-    Ez = max(1.25, 1.05 * (1 + abs(c["gamma"])))
-    Wy = max(Ez, 1.05 * c["H_max"]) if avec_H else Ez
-    xh0 = za[0] - 0.22 * (zs[-1] - za[0])                       # début du cornet
-    Lx = zs[-1] - xh0
-    s_vis = np.array([2.6 / Lx, 1 / (2 * Wy), 1 / (2 * Ez)])    # unités visuelles par unité de donnée
-    zero_a, zero_s = np.zeros_like(za), np.zeros_like(zs)
-    arr = lambda x: np.round(x, 3).tolist()
-    nom_t = "E transmis (sang)" if gain_sang == 1 else f"E transmis (sang) ×{gain_sang}"
-    FOND, TEXTE = "#14080F", "#F8BBD0"
-    CHAUD = [[0, "#3B0A14"], [0.35, "#9B1B30"], [0.7, "#FF5A5F"], [1, "#FFE0B2"]]
-    ONDE = [[0, "#651FFF"], [0.5, "#F8BBD0"], [1, "#FF1B8D"]]   # négatif violet, nul rose pâle, positif rose vif
-    eclairage = dict(ambient=0.75, diffuse=0.6, specular=0.5, roughness=0.35)
+HTML_3D = r'''<!DOCTYPE html><html><head><meta charset="utf-8">
+<style>
+html,body{margin:0;height:100%;background:#14080F;overflow:hidden;font-family:Poppins,Arial,sans-serif}
+#c{width:100%;height:100%;display:block;cursor:grab}
+.lab{position:absolute;color:#F8BBD0;font-size:12px;letter-spacing:4px;pointer-events:none;transform:translate(-50%,-50%);text-shadow:0 0 10px #E91E8C}
+#info{position:absolute;top:12px;right:16px;color:#F8BBD0;font-size:12px;text-align:right;opacity:.85;line-height:1.6}
+#btn{position:absolute;left:16px;bottom:16px;background:#C2185B;color:#fff;border:0;border-radius:18px;padding:7px 16px;cursor:pointer;font-size:13px}
+#leg{position:absolute;right:16px;bottom:16px;color:#F8BBD0;font-size:11px;text-align:right;opacity:.85}
+#leg i{display:block;width:130px;height:8px;border-radius:4px;margin-top:4px;background:linear-gradient(90deg,#3B0A14,#9B1B30,#FF5A5F,#FFE0B2)}
+</style></head><body>
+<canvas id="c"></canvas>
+<div class="lab" id="lAnt">ANTENNE</div><div class="lab" id="lAir">AIR</div><div class="lab" id="lBlood">SANG</div>
+<div id="info"></div>
+<button id="btn">&#10074;&#10074; Pause</button>
+<div id="leg">chaleur dégagée<i></i></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const P = __PARAMS__;
+try {
+const A=7, B=6, HH=1.7, SC=0.8, HORN=1.8, W3=3.0;
+const canvas=document.getElementById('c');
+const renderer=new THREE.WebGLRenderer({canvas:canvas,antialias:true});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+const scene=new THREE.Scene(); scene.background=new THREE.Color(0x14080F);
+scene.fog=new THREE.Fog(0x14080F,24,50);
+const camera=new THREE.PerspectiveCamera(40,1,0.1,100);
+scene.add(new THREE.AmbientLight(0xffffff,0.55));
+const l1=new THREE.PointLight(0xff6fb0,1.1,60); l1.position.set(-6,7,7); scene.add(l1);
+const l2=new THREE.PointLight(0xffb199,0.9,60); l2.position.set(5,5,6); scene.add(l2);
+document.getElementById('info').innerHTML=P.info;
 
-    # --- nappes d'onde : le champ E(z) étendu sur toute la largeur (onde plane)
-    ny = 7
-    yy = np.linspace(-0.9 * Wy, 0.9 * Wy, ny)
-    ia = np.unique(np.r_[np.arange(0, len(za), 2), len(za) - 1])
-    is_ = np.unique(np.r_[np.arange(0, len(zs), 2), len(zs) - 1])
-    nappe_Z = lambda e: np.tile(np.clip(e, -Ez, Ez), (ny, 1))
+// sol discret
+const grid=new THREE.GridHelper(44,44,0x5a2040,0x2a1020); grid.position.set(-1,-HH-0.02,0); scene.add(grid);
 
-    def nappe(x, e):
-        Zn = nappe_Z(e)
-        return go.Surface(x=np.tile(x, (ny, 1)), y=np.tile(yy[:, None], (1, len(x))), z=Zn, surfacecolor=Zn,
-                          colorscale=ONDE, cmin=-Ez, cmax=Ez, showscale=False, opacity=0.9,
-                          lighting=eclairage, hoverinfo="skip", showlegend=False)
+// antenne cornet
+const hg=new THREE.CylinderGeometry(2.12,0.5,HORN,4,1,true);
+hg.rotateZ(-Math.PI/2); hg.rotateX(Math.PI/4); hg.translate(-A-HORN/2,0,0);
+const metal=new THREE.MeshStandardMaterial({color:0x9aa7b0,metalness:0.8,roughness:0.35,side:THREE.DoubleSide});
+scene.add(new THREE.Mesh(hg,metal));
+const wg=new THREE.Mesh(new THREE.BoxGeometry(1.3,0.8,0.8),metal); wg.position.set(-A-HORN-0.65,0,0); scene.add(wg);
 
-    e0 = c["instant"](0.0)
-    traces = [
-        nappe(za[ia], (e0["Ei"] + e0["Er"])[ia]),                                      # 0 : nappe dans l'air
-        nappe(zs[is_], gain_sang * e0["Et"][is_]),                                     # 1 : nappe dans le sang
-        go.Scatter3d(x=za, y=zero_a, z=e0["Ei"], mode="lines",
-                     line=dict(color="#B388FF", width=4), name="E incident"),          # 2
-        go.Scatter3d(x=za, y=zero_a, z=e0["Er"], mode="lines",
-                     line=dict(color="#FF80AB", width=4), name="E réfléchi"),          # 3
-        go.Scatter3d(x=zs, y=zero_s, z=np.clip(gain_sang * e0["Et"], -Ez, Ez), mode="lines",
-                     line=dict(color="#FF4081", width=6), name=nom_t),                 # 4
-    ]
-    dynamiques = [0, 1, 2, 3, 4]
-    if avec_H:
-        traces += [
-            go.Scatter3d(x=za, y=e0["Ha"], z=zero_a, mode="lines",
-                         line=dict(color="#80D8FF", width=4), name="η₀·H (air)"),
-            go.Scatter3d(x=zs, y=e0["Ht"], z=zero_s, mode="lines",
-                         line=dict(color="#FFD180", width=4), name="η₀·H (sang)"),
-        ]
-        dynamiques += [5, 6]
+// cuve de sang (dégradé de chaleur)
+const tg=new THREE.BoxGeometry(B,2*HH,2*HH); tg.translate(B/2,0,0);
+const tankMat=new THREE.ShaderMaterial({transparent:true,depthWrite:false,side:THREE.DoubleSide,
+  vertexShader:'varying float vU; void main(){ vU=position.x/'+B.toFixed(1)+'; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+  fragmentShader:'varying float vU; void main(){ float h=exp(-6.0*vU); vec3 c=mix(vec3(0.30,0.02,0.06),vec3(1.0,0.38,0.28),h); gl_FragColor=vec4(c,0.16+0.34*h);}'});
+scene.add(new THREE.Mesh(tg,tankMat));
+scene.add(new THREE.LineSegments(new THREE.EdgesGeometry(tg),new THREE.LineBasicMaterial({color:0xffb4d0,transparent:true,opacity:0.45})));
+const plate=new THREE.Mesh(new THREE.PlaneGeometry(2*HH,2*HH),new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:0.07,side:THREE.DoubleSide,depthWrite:false}));
+plate.rotation.y=Math.PI/2; scene.add(plate);
 
-    # --- enveloppe e^(-αz)
-    env = np.clip(gain_sang * np.abs(c["t"]) * np.exp(-c["alpha"] * c["z_sang"]), 0, Ez)
-    for sgn, leg in ((1, True), (-1, False)):
-        traces.append(go.Scatter3d(x=zs, y=zero_s, z=sgn * env, mode="lines", showlegend=leg,
-                                   line=dict(color=TEXTE, width=3, dash="dash"), name="enveloppe e^(−αz)"))
+// globules rouges (disques biconcaves)
+const NC=130, prof=[];
+const hf=function(r){return 0.75*Math.sqrt(Math.max(0,1-r*r))*(0.2072+2.0026*r*r-1.1228*Math.pow(r,4));};
+for(let i=0;i<=10;i++){const r=i/10; prof.push(new THREE.Vector2(r,-hf(r)));}
+for(let i=10;i>=0;i--){const r=i/10; prof.push(new THREE.Vector2(r,hf(r)));}
+const cells=new THREE.InstancedMesh(new THREE.LatheGeometry(prof,14),new THREE.MeshStandardMaterial({roughness:0.4,metalness:0.05}),NC);
+const cd=[], cold=new THREE.Color(0x6d0a18), hot=new THREE.Color(0xff8a65), cc=new THREE.Color();
+let seed=11; const rnd=function(){seed=(seed*16807)%2147483647; return seed/2147483647;};
+for(let i=0;i<NC;i++){
+  const d={x:0.2+rnd()*(B-0.4),y:(rnd()*2-1)*(HH-0.3),z:(rnd()*2-1)*(HH-0.3),p:rnd()*6.28,s:0.5+rnd(),
+           rx:rnd()*6.28,ry:rnd()*6.28,rz:rnd()*6.28,w:0.2+rnd()*0.5};
+  cd.push(d);
+  cc.copy(cold).lerp(hot,Math.pow(Math.exp(-6*d.x/B),0.7)); cells.setColorAt(i,cc);
+}
+scene.add(cells);
+const dummy=new THREE.Object3D();
 
-    # --- antenne cornet qui émet l'onde
-    wt, ht, wm, hm = 0.12 * Wy, 0.12 * Ez, 0.9 * Wy, 0.9 * Ez
-    hi, hj, hk = [], [], []
-    for q in range(4):
-        q2 = (q + 1) % 4
-        hi += [q, q]
-        hj += [q2, 4 + q2]
-        hk += [4 + q2, 4 + q]
-    traces.append(go.Mesh3d(
-        x=[xh0] * 4 + [za[0]] * 4, y=[-wt, wt, wt, -wt, -wm, wm, wm, -wm],
-        z=[-ht, -ht, ht, ht, -hm, -hm, hm, hm], i=hi, j=hj, k=hk,
-        color="#90A4AE", opacity=1, flatshading=True, lighting=eclairage,
-        showlegend=False, hoverinfo="skip"))
-    traces.append(go.Scatter3d(
-        x=[0.5 * (xh0 + za[0]), 0.5 * za[0], 0.5 * zs[-1]], y=[0, 0, 0], z=[Ez, Ez, Ez], mode="text",
-        text=["ANTENNE", "AIR", "SANG"], textfont=dict(size=16, color=TEXTE),
-        showlegend=False, hoverinfo="skip"))
+// champ E(x,t) : x<0 air (incident + réfléchi), x>0 sang (transmis amorti)
+function field(x,wt){
+  if(x<0){
+    const kz=2*Math.PI*0.75*x/A;
+    return Math.cos(wt-kz)+P.gr*Math.cos(wt+kz)-P.gi*Math.sin(wt+kz);
+  }
+  const u=x/B, ph=wt-3*P.bd*u;
+  return P.gain*Math.exp(-3*u)*(P.tr*Math.cos(ph)-P.ti*Math.sin(ph));
+}
+const C_NEG=new THREE.Color(0x7C4DFF), C_MID=new THREE.Color(0x2A1030), C_POS=new THREE.Color(0xFF2D95), tmp=new THREE.Color();
+function makeSheet(x0,x1,nx,nz){
+  const g=new THREE.PlaneGeometry(x1-x0,W3,nx,nz); g.rotateX(-Math.PI/2); g.translate((x0+x1)/2,0,0);
+  const n=g.attributes.position.count;
+  g.setAttribute('color',new THREE.BufferAttribute(new Float32Array(n*3),3));
+  const xs=new Float32Array(n); for(let i=0;i<n;i++) xs[i]=g.attributes.position.getX(i);
+  const m=new THREE.Mesh(g,new THREE.MeshBasicMaterial({vertexColors:true,transparent:true,opacity:0.9,side:THREE.DoubleSide,depthWrite:false}));
+  const w=new THREE.Mesh(g,new THREE.MeshBasicMaterial({color:0xffd6e8,wireframe:true,transparent:true,opacity:0.10,depthWrite:false}));
+  m.renderOrder=5; w.renderOrder=6; scene.add(m); scene.add(w);
+  return {g:g,xs:xs};
+}
+const sAir=makeSheet(-A,0,150,14), sBlood=makeSheet(0,B,130,14);
+const nAir=1+Math.hypot(P.gr,P.gi), nBlood=Math.max(0.5,Math.hypot(P.tr,P.ti)*P.gain);
+function paint(S,norm,wt){
+  const pos=S.g.attributes.position, col=S.g.attributes.color;
+  for(let i=0;i<pos.count;i++){
+    const e=field(S.xs[i],wt); pos.setY(i,e*SC);
+    const s=Math.max(-1,Math.min(1,e/norm));
+    if(s>=0) tmp.copy(C_MID).lerp(C_POS,s); else tmp.copy(C_MID).lerp(C_NEG,-s);
+    col.setXYZ(i,tmp.r,tmp.g,tmp.b);
+  }
+  pos.needsUpdate=true; col.needsUpdate=true;
+}
 
-    # --- cuve de sang : volume rouge sombre + arêtes de verre
-    x0, x1, y0, y1, z0, z1 = 0, zs[-1], -Wy, Wy, -Ez, Ez
-    bx = [0, 0, 1, 1, 0, 0, 1, 1]
-    by = [0, 1, 1, 0, 0, 1, 1, 0]
-    bz = [0, 0, 0, 0, 1, 1, 1, 1]
-    traces.append(go.Mesh3d(
-        x=[x1 * v for v in bx], y=[y0 + (y1 - y0) * v for v in by], z=[z0 + (z1 - z0) * v for v in bz],
-        i=[7, 0, 0, 0, 4, 4, 6, 6, 4, 0, 3, 2], j=[3, 4, 1, 2, 5, 6, 5, 2, 0, 1, 6, 3],
-        k=[0, 7, 2, 3, 6, 7, 1, 1, 5, 5, 7, 6],
-        color="#8E0E1E", opacity=0.14, showlegend=False, hoverinfo="skip"))
-    P = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0), (x0, y0, z0), None,
-         (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1), (x0, y0, z1), None,
-         (x0, y0, z0), (x0, y0, z1), None, (x1, y0, z0), (x1, y0, z1), None,
-         (x1, y1, z0), (x1, y1, z1), None, (x0, y1, z0), (x0, y1, z1)]
-    traces.append(go.Scatter3d(
-        x=[p[0] if p else None for p in P], y=[p[1] if p else None for p in P],
-        z=[p[2] if p else None for p in P], mode="lines",
-        line=dict(color="#FFB4D0", width=2), opacity=0.5, showlegend=False, hoverinfo="skip"))
-    traces.append(go.Mesh3d(x=[0, 0, 0, 0], y=[y0, y1, y1, y0], z=[z0, z0, z1, z1],
-                            i=[0, 0], j=[1, 2], k=[2, 3], color="#FFFFFF", opacity=0.10,
-                            showlegend=False, hoverinfo="skip"))
+// caméra orbitale (glisser = tourner, molette = zoom)
+const T=new THREE.Vector3(-1.0,0,0); let R=21, th=0.55, phi=0.32, user=false, drag=false, lx=0, ly=0;
+function placeCam(){camera.position.set(T.x+R*Math.cos(phi)*Math.sin(th),T.y+R*Math.sin(phi),T.z+R*Math.cos(phi)*Math.cos(th)); camera.lookAt(T);}
+canvas.addEventListener('pointerdown',function(e){drag=true;user=true;lx=e.clientX;ly=e.clientY;canvas.style.cursor='grabbing';});
+window.addEventListener('pointerup',function(){drag=false;canvas.style.cursor='grab';});
+window.addEventListener('pointermove',function(e){if(!drag)return; th-=(e.clientX-lx)*0.006; phi=Math.max(0.05,Math.min(1.3,phi+(e.clientY-ly)*0.006)); lx=e.clientX; ly=e.clientY;});
+canvas.addEventListener('wheel',function(e){e.preventDefault(); R=Math.max(9,Math.min(32,R*(1+Math.sign(e.deltaY)*0.08)));},{passive:false});
+let W=1,Hh=1;
+function resize(){W=window.innerWidth;Hh=window.innerHeight;renderer.setSize(W,Hh,false);camera.aspect=W/Hh;camera.updateProjectionMatrix();}
+window.addEventListener('resize',resize); resize();
+function lab(id,x,y,z){const p=new THREE.Vector3(x,y,z).project(camera); const el=document.getElementById(id); el.style.left=((p.x+1)/2*W)+'px'; el.style.top=((1-p.y)/2*Hh)+'px';}
 
-    # --- globules rouges (disques biconcaves), colorés par la chaleur reçue
-    rng = np.random.default_rng(7)
-    N, n_rho, n_th = 70, 5, 12
-    Rr, Tt = np.meshgrid(np.linspace(0, 1, n_rho), np.linspace(0, 2 * np.pi, n_th, endpoint=False), indexing="ij")
-    hh = 0.5 * np.sqrt(1 - Rr ** 2) * (0.2072 + 2.0026 * Rr ** 2 - 1.1228 * Rr ** 4)
-    haut = np.stack([Rr * np.cos(Tt), Rr * np.sin(Tt), hh], -1).reshape(-1, 3)
-    base = np.vstack([haut, haut * np.array([1, 1, -1])])
-    m = n_rho * n_th
-    tri = []
-    for s in (0, 1):
-        for i in range(n_rho - 1):
-            for j in range(n_th):
-                j2 = (j + 1) % n_th
-                a, b = s * m + i * n_th + j, s * m + (i + 1) * n_th + j
-                cc, d = s * m + (i + 1) * n_th + j2, s * m + i * n_th + j2
-                tri += [(a, b, cc), (a, cc, d)]
-    tri = np.array(tri)
-    vx, vy, vz, vi, vj, vk, vheat = [], [], [], [], [], [], []
-    for n in range(N):
-        centre = np.array([rng.uniform(0.04 * zs[-1], 0.97 * zs[-1]),
-                           rng.uniform(-0.8 * Wy, 0.8 * Wy), rng.uniform(-0.8 * Ez, 0.8 * Ez)])
-        Q, _ = np.linalg.qr(rng.normal(size=(3, 3)))
-        v = (base * 0.04) @ Q.T / s_vis + centre                 # disque rond à l'écran, orientation aléatoire
-        vx.append(v[:, 0]); vy.append(v[:, 1]); vz.append(v[:, 2])
-        vi.append(tri[:, 0] + n * len(base)); vj.append(tri[:, 1] + n * len(base)); vk.append(tri[:, 2] + n * len(base))
-        vheat.append(np.full(len(base), np.exp(-2 * c["alpha"] * centre[0] / 1000)))
-    traces.append(go.Mesh3d(
-        x=np.round(np.concatenate(vx), 2), y=np.round(np.concatenate(vy), 3), z=np.round(np.concatenate(vz), 3),
-        i=np.concatenate(vi), j=np.concatenate(vj), k=np.concatenate(vk),
-        intensity=np.concatenate(vheat), colorscale=CHAUD, cmin=0, cmax=1, showscale=False,
-        opacity=0.95, flatshading=False, lighting=eclairage, showlegend=False, hoverinfo="skip"))
+let paused=false, last=performance.now(), tt=0;
+const btn=document.getElementById('btn');
+btn.onclick=function(){paused=!paused; btn.innerHTML=paused?'&#9654; Lecture':'&#10074;&#10074; Pause';};
+function frame(now){
+  const dt=Math.min(0.05,(now-last)/1000); last=now; if(!paused) tt+=dt;
+  const wt=2*Math.PI*0.4*tt;
+  paint(sAir,nAir,wt); paint(sBlood,nBlood,wt);
+  for(let i=0;i<NC;i++){const c=cd[i];
+    dummy.position.set(c.x+0.07*Math.sin(tt*c.s+c.p),c.y+0.07*Math.cos(tt*c.s*1.3+c.p),c.z+0.07*Math.sin(tt*c.s*0.8+2*c.p));
+    dummy.rotation.set(c.rx+tt*c.w,c.ry+tt*c.w*0.7,c.rz); dummy.scale.setScalar(0.17); dummy.updateMatrix(); cells.setMatrixAt(i,dummy.matrix);}
+  cells.instanceMatrix.needsUpdate=true;
+  const sway=user?0:0.22*Math.sin(now/4500);
+  const th0=th; th=th0+sway; placeCam(); th=th0;
+  lab('lAnt',-A-HORN/2,HH+0.4,0); lab('lAir',-A/2,HH+0.4,0); lab('lBlood',B/2,HH+0.4,0);
+  renderer.render(scene,camera); requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+} catch(e){ document.body.innerHTML='<p style="color:#F8BBD0;padding:20px">Animation 3D indisponible : '+e+'</p>'; }
+</script></body></html>'''
 
-    # --- sol coloré par la chaleur dissipée
-    X = np.tile(zs, (2, 1))
-    Y = np.tile(np.array([[-Wy], [Wy]]), (1, len(zs)))
-    puissance = np.tile(np.exp(-2 * c["alpha"] * c["z_sang"]), (2, 1))
-    traces.append(go.Surface(
-        x=X, y=Y, z=np.full_like(X, -Ez), surfacecolor=puissance, colorscale=CHAUD, cmin=0, cmax=1,
-        opacity=0.95, showscale=True, hoverinfo="skip",
-        colorbar=dict(title=dict(text="Chaleur dissipée<br>(relative)", font=dict(color=TEXTE)),
-                      tickfont=dict(color=TEXTE), len=0.55, x=1.0)))
 
-    # --- images de l'animation
-    images = []
-    for k in range(n_cycles * n_par_cycle):
-        e = c["instant"](2 * np.pi * (k % n_par_cycle) / n_par_cycle)
-        Za = nappe_Z((e["Ei"] + e["Er"])[ia])
-        Zs = nappe_Z(gain_sang * e["Et"][is_])
-        data = [go.Surface(z=arr(Za), surfacecolor=arr(Za)), go.Surface(z=arr(Zs), surfacecolor=arr(Zs)),
-                go.Scatter3d(z=arr(e["Ei"])), go.Scatter3d(z=arr(e["Er"])),
-                go.Scatter3d(z=arr(np.clip(gain_sang * e["Et"], -Ez, Ez)))]
-        if avec_H:
-            data += [go.Scatter3d(y=arr(e["Ha"])), go.Scatter3d(y=arr(e["Ht"]))]
-        images.append(go.Frame(data=data, traces=dynamiques, name=str(k)))
-
-    fig = go.Figure(data=traces, frames=images)
-    fig.update_layout(
-        height=620, margin=dict(l=0, r=0, t=10, b=0),
-        paper_bgcolor=FOND, font=dict(family="Poppins, sans-serif", color=TEXTE),
-        scene=dict(
-            bgcolor=FOND,
-            xaxis=dict(title="z (mm) : propagation", range=[float(xh0), float(zs[-1])],
-                       showgrid=False, zeroline=False, showbackground=False, color=TEXTE),
-            yaxis=dict(visible=False, range=[-Wy, Wy]),
-            zaxis=dict(visible=False, range=[-Ez, Ez]),
-            aspectmode="manual", aspectratio=dict(x=2.6, y=1, z=1),
-            camera=dict(eye=dict(x=1.1, y=-1.9, z=0.75))),
-        legend=dict(orientation="h", y=1.0, font=dict(color=TEXTE)),
-        updatemenus=[dict(
-            type="buttons", showactive=False, x=0.02, y=0.02, xanchor="left", yanchor="bottom",
-            bgcolor="#C2185B", font=dict(color="white"),
-            buttons=[
-                dict(label="▶ Lecture", method="animate",
-                     args=[None, dict(frame=dict(duration=50, redraw=True), fromcurrent=True,
-                                      transition=dict(duration=0), mode="immediate")]),
-                dict(label="⏸ Pause", method="animate",
-                     args=[[None], dict(frame=dict(duration=0, redraw=False), mode="immediate",
-                                        transition=dict(duration=0))])])])
-    return fig
+def scene_3d_html(f_GHz, H, gamma, t, p, R, gain):
+    """Scène Three.js (temps réel, fluide) : cornet, onde plane, cuve de sang avec globules rouges chauffés."""
+    params = {"gr": float(gamma.real), "gi": float(gamma.imag),
+              "tr": float(t.real), "ti": float(t.imag),
+              "bd": float(p["beta"]) * float(p["delta"]), "gain": gain,
+              "info": f"f = {f_GHz:g} GHz &middot; H = {H} %<br>R = {R:.2f} &middot; &delta; = {float(p['delta']) * 1000:.1f} mm"}
+    return HTML_3D.replace("__PARAMS__", json.dumps(params))
 
 
 def figure_dissipation(f, H, donnees, d_mm):
@@ -525,21 +487,12 @@ with tab_dosage:
 # ------------------------------------------------------------------ Animation 3D
 with tab_anim:
     st.subheader(f"Onde entrant dans le sang (f = {f_GHz:g} GHz, H = {H} %)")
-    if not PLOTLY_OK:
-        st.warning("La bibliothèque plotly n'est pas installée : tape `python -m pip install plotly` "
-                   "puis relance l'application.")
-    else:
-        c1, c2 = st.columns(2)
-        avec_H = c1.checkbox("Afficher aussi le champ magnétique (η₀·H)", value=False)
-        gain = c2.select_slider("Agrandir le champ E dans le sang (visualisation)", options=[1, 2, 3, 5], value=1)
-        try:
-            st.plotly_chart(figure_3d(f, H, donnees, avec_H=avec_H, gain_sang=gain))
-        except Exception as erreur:
-            st.error(f"Animation indisponible : {erreur}")
-        st.caption("Appuie sur ▶ Lecture. Clique-glisse pour tourner la scène, molette pour zoomer. "
-                   "L'antenne émet une onde plane (nappe violet → rose : champ E négatif → positif). Dans l'air, onde incidente + réfléchie ; "
-                   "dans le sang, l'onde transmise s'amortit. Les globules rouges et le sol sont colorés par la chaleur dégagée : "
-                   "clair en surface, sombre en profondeur.")
+    gain = st.select_slider("Agrandir le champ E dans le sang (visualisation)", options=[1, 2, 3, 5], value=1)
+    components.html(scene_3d_html(f_GHz, H, gamma, t, p, R, gain), height=620)
+    st.caption("Clique-glisse pour tourner la scène, molette pour zoomer, bouton Pause pour figer l'onde. "
+               "L'antenne émet une onde plane : violet = champ E négatif, rose vif = positif. Dans l'air, onde incidente + réfléchie ; "
+               "dans le sang, l'onde transmise s'amortit. Les globules rouges et la cuve sont colorés par la chaleur dégagée : "
+               "clair près de la surface, sombre en profondeur.")
     tr = complex(t)
     st.markdown(
         f"- Le champ électrique transmis a une amplitude |t| = **{abs(tr):.2f}** fois celle de l'onde incidente "
