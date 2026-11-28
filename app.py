@@ -125,13 +125,14 @@ html,body{margin:0;height:100%;background:#14080F;overflow:hidden;font-family:Po
 #info{position:absolute;top:12px;right:16px;color:#F8BBD0;font-size:12px;text-align:right;opacity:.85;line-height:1.6}
 #btn{position:absolute;left:16px;bottom:16px;background:#C2185B;color:#fff;border:0;border-radius:18px;padding:7px 16px;cursor:pointer;font-size:13px}
 #btn2{position:absolute;left:128px;bottom:16px;background:#4A148C;color:#fff;border:0;border-radius:18px;padding:7px 16px;cursor:pointer;font-size:13px}
+#btn3{position:absolute;left:312px;bottom:16px;background:#880E4F;color:#fff;border:0;border-radius:18px;padding:7px 16px;cursor:pointer;font-size:13px}
 #leg{position:absolute;right:16px;bottom:16px;color:#F8BBD0;font-size:11px;text-align:right;opacity:.85}
 #leg i{display:block;width:130px;height:8px;border-radius:4px;margin-top:4px;background:linear-gradient(90deg,#3B0A14,#9B1B30,#FF5A5F,#FFE0B2)}
 </style></head><body>
 <canvas id="c"></canvas>
 <div class="lab" id="lAnt">ANTENNE</div><div class="lab" id="lAir">AIR</div><div class="lab" id="lBlood">SANG</div>
 <div id="info"></div>
-<button id="btn">&#10074;&#10074; Pause</button><button id="btn2">Vue : ondes séparées</button>
+<button id="btn">&#10074;&#10074; Pause</button><button id="btn2">Vue : ondes séparées</button><button id="btn3">🔇 Son : off</button>
 <div class="lab" id="lInc" style="color:#B388FF;font-size:13px">ONDE INCIDENTE</div><div class="lab" id="lRef" style="color:#FFB74D;font-size:13px">ONDE RÉFLÉCHIE</div><div class="lab" id="lTra" style="color:#FF4D9D;font-size:13px">ONDE TRANSMISE</div>
 <div id="leg">chaleur dégagée<i></i></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -244,7 +245,36 @@ function lab(id,x,y,z){const p=new THREE.Vector3(x,y,z).project(camera); const e
 
 let paused=false, last=performance.now(), tt=0;
 const btn=document.getElementById('btn');
-btn.onclick=function(){paused=!paused; btn.innerHTML=paused?'&#9654; Lecture':'&#10074;&#10074; Pause';};
+btn.onclick=function(){paused=!paused; btn.innerHTML=paused?'&#9654; Lecture':'&#10074;&#10074; Pause'; applyAudio();};
+// sonorisation (Web Audio) : une note par onde, volumes proportionnels aux amplitudes, souffle = chaleur
+let au=null, soundOn=false;
+function buildAudio(){
+  const AC=window.AudioContext||window.webkitAudioContext, ctx=new AC();
+  const master=ctx.createGain(); master.gain.value=0; master.connect(ctx.destination);
+  const F=200*Math.pow(4,Math.log(P.fGHz/0.1)/Math.log(200));
+  function tone(freq,type,gain,cut){
+    const o=ctx.createOscillator(); o.type=type; o.frequency.value=freq;
+    const g=ctx.createGain(); g.gain.value=gain; let n=o;
+    if(cut){const f=ctx.createBiquadFilter(); f.type='lowpass'; f.frequency.value=cut; o.connect(f); n=f;}
+    n.connect(g); g.connect(master); o.start();
+  }
+  tone(F,'sine',0.5,0);                                   // onde incidente
+  tone(F*1.5,'sine',0.5*gm,0);                            // onde réfléchie (quinte), volume = |Γ|
+  tone(F*0.5,'triangle',0.6*Math.hypot(P.tr,P.ti),500);   // onde transmise : grave et étouffée, volume = |t|
+  const len=ctx.sampleRate*2, buf=ctx.createBuffer(1,len,ctx.sampleRate), d=buf.getChannelData(0);
+  for(let i=0;i<len;i++) d[i]=Math.random()*2-1;
+  const ns=ctx.createBufferSource(); ns.buffer=buf; ns.loop=true;
+  const bp=ctx.createBiquadFilter(); bp.type='bandpass'; bp.frequency.value=1200;
+  const ng=ctx.createGain(); ng.gain.value=0.25*(1-P.R);  // souffle = chaleur dégagée (puissance absorbée)
+  ns.connect(bp); bp.connect(ng); ng.connect(master); ns.start();
+  return {ctx:ctx,master:master};
+}
+function applyAudio(){if(au) au.master.gain.setTargetAtTime((soundOn&&!paused)?0.18:0,au.ctx.currentTime,0.05);}
+const b3=document.getElementById('btn3');
+b3.onclick=function(){
+  if(!au) au=buildAudio(); if(au.ctx.state==='suspended') au.ctx.resume();
+  soundOn=!soundOn; b3.innerHTML=soundOn?'🔊 Son : on':'🔇 Son : off'; applyAudio();
+};
 const b2=document.getElementById('btn2');
 b2.onclick=function(){sep=!sep; setView(); b2.innerHTML=sep?'Vue : ondes séparées':'Vue : onde totale';};
 function frame(now){
@@ -270,7 +300,7 @@ def scene_3d_html(f_GHz, H, gamma, t, p, R, gain):
     """Scène Three.js (temps réel, fluide) : cornet, onde plane, cuve de sang avec globules rouges chauffés."""
     params = {"gr": float(gamma.real), "gi": float(gamma.imag),
               "tr": float(t.real), "ti": float(t.imag),
-              "bd": float(p["beta"]) * float(p["delta"]), "gain": gain,
+              "bd": float(p["beta"]) * float(p["delta"]), "gain": gain, "R": float(R), "fGHz": float(f_GHz),
               "info": f"f = {f_GHz:g} GHz &middot; H = {H} %<br>R = {R:.2f} &middot; &delta; = {float(p['delta']) * 1000:.1f} mm"}
     return HTML_3D.replace("__PARAMS__", json.dumps(params))
 
@@ -506,7 +536,7 @@ with tab_anim:
     components.html(scene_3d_html(f_GHz, H, gamma, t, p, R, gain), height=620)
     st.caption("Clique-glisse pour tourner la scène, molette pour zoomer. Violet : onde incidente (vers le sang) ; "
                "ambre : onde réfléchie (retour vers l'antenne) ; rose : onde transmise, qui s'amortit dans le sang. "
-               "Le bouton « Vue » affiche à la place l'onde totale dans l'air (incidente + réfléchie). "
+               "Le bouton « Son » joue une note par onde (incidente, réfléchie, transmise) avec un souffle pour la chaleur. Le bouton « Vue » affiche à la place l'onde totale dans l'air (incidente + réfléchie). "
                "Les globules rouges et la cuve sont colorés par la chaleur dégagée : clair près de la surface, sombre en profondeur.")
     tr = complex(t)
     st.markdown(
